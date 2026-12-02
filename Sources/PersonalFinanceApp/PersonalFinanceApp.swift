@@ -3102,7 +3102,8 @@ struct EditAssetSheet: View {
                 id: asset.id,
                 name: name,
                 assetGroup: asset.assetGroup,
-                category: name,
+                category: asset.assetGroup == "liquid_asset" && currency != "NTD"
+                    ? "Foreign Currency" : asset.category,
                 currency: currency,
                 value: adjustedValue,
                 ntdValue: ntdValue

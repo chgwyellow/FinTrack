@@ -458,6 +458,7 @@ final class DatabaseManager {
             try addForeignTransactionNTDAssetColumnIfNeeded()
             try addDividendReceivingAssetColumnIfNeeded()
             try normalizeLegacyLiabilityCategories()
+            try normalizeForeignCurrencyAssetCategories()
             try backfillRecurringPurchaseForeignTransactions()
             try removeInvalidRecurringPurchaseForeignTransactions()
             try removeHoldingMarketConstraintIfNeeded()
@@ -2152,6 +2153,22 @@ final class DatabaseManager {
     private func normalizeLegacyLiabilityCategories() throws {
         try execute(
             "UPDATE liabilities SET category = 'Other' WHERE LOWER(TRIM(category)) = 'computer';")
+    }
+
+    private func normalizeForeignCurrencyAssetCategories() throws {
+        try execute(
+            """
+            UPDATE assets
+            SET category = 'Foreign Currency', updated_at = CURRENT_TIMESTAMP
+            WHERE is_active = 1
+              AND asset_group = 'liquid_asset'
+              AND currency != 'NTD'
+              AND category != 'Foreign Currency'
+              AND NOT EXISTS (
+                  SELECT 1 FROM holdings WHERE holdings.asset_id = assets.id
+              );
+            """
+        )
     }
 
     private func addHoldingsClassificationColumnsIfNeeded() throws {
