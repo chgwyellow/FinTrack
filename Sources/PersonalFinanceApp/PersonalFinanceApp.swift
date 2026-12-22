@@ -62,7 +62,8 @@ final class AppModel: ObservableObject {
     private var pendingMarketTicks: [String: YahooMarketStream.Tick] = [:]
     private var streamedSymbols: Set<String> = []
     private var lastMarketRefreshAt: Date?
-    private var lastForeignExchangeRefreshAt: Date?
+    private var lastForeignExchangeRefreshAt: [String: Date] = [:]
+    private var refreshingForeignCurrencies: Set<String> = []
 
     init() {
         databaseManager = try? DatabaseManager()
@@ -709,18 +710,21 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func refreshForeignExchangeRates() async {
+    func refreshForeignExchangeRates(for requestedCurrencies: Set<String>? = nil) async {
         guard let databaseManager else { return }
-        if let lastForeignExchangeRefreshAt,
-            Date().timeIntervalSince(lastForeignExchangeRefreshAt) < 300
-        {
-            return
-        }
-        lastForeignExchangeRefreshAt = Date()
-        let currencies = Set(assets.map(\.currency)).filter { $0 != "NTD" }
+        let currencies = requestedCurrencies ?? Set(assets.map(\.currency))
         var refreshedRates: [String: Double] = [:]
 
-        for currency in currencies {
+        for currency in currencies where currency != "NTD" {
+            if Task.isCancelled { break }
+            if let lastRefresh = lastForeignExchangeRefreshAt[currency],
+                Date().timeIntervalSince(lastRefresh) < 300
+            {
+                continue
+            }
+            guard refreshingForeignCurrencies.insert(currency).inserted else { continue }
+            defer { refreshingForeignCurrencies.remove(currency) }
+
             do {
                 if let rate = try await marketDataClient.fetchExchangeRate(baseCurrency: currency) {
                     try databaseManager.insertExchangeRate(
@@ -731,20 +735,23 @@ final class AppModel: ObservableObject {
                         source: "ExchangeRate-API"
                     )
                     refreshedRates[currency] = rate
+                    lastForeignExchangeRefreshAt[currency] = Date()
                 }
             } catch {
+                if Task.isCancelled { break }
                 NSLog(
                     "FinTrack foreign-currency refresh failed for %@: %@", currency,
                     error.localizedDescription)
-                if let cached = try? databaseManager.latestExchangeRate(
-                    base: currency, quote: "NTD")
-                {
-                    refreshedRates[currency] = cached
-                }
+            }
+            if refreshedRates[currency] == nil,
+                let cached = try? databaseManager.latestExchangeRate(base: currency, quote: "NTD")
+            {
+                refreshedRates[currency] = cached
             }
         }
 
-        foreignExchangeRates = refreshedRates
+        guard !refreshedRates.isEmpty else { return }
+        foreignExchangeRates.merge(refreshedRates) { _, current in current }
         foreignExchangeRatesUpdatedAt = Date()
     }
 
@@ -931,104 +938,109 @@ private enum FinTrackTheme {
     ) -> Color {
         Color(
             nsColor: NSColor(name: nil) { appearance in
-                let rgb = appearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua ? light : dark
-                return NSColor(calibratedRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
+                if appearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua {
+                    return NSColor(calibratedRed: light.0, green: light.1, blue: light.2, alpha: 1)
+                }
+                return NSColor(srgbRed: dark.0, green: dark.1, blue: dark.2, alpha: 1)
             })
     }
 
     static let appBackground = adaptive(
         light: (0xF3 / 255.0, 0xF2 / 255.0, 0xEE / 255.0),
-        dark: (0x24 / 255.0, 0x27 / 255.0, 0x26 / 255.0))
+        dark: (0x20 / 255.0, 0x1F / 255.0, 0x1F / 255.0))
     static let sidebarBackground = adaptive(
         light: (0xEB / 255.0, 0xEA / 255.0, 0xE5 / 255.0),
-        dark: (0x1E / 255.0, 0x22 / 255.0, 0x21 / 255.0))
+        dark: (0x19 / 255.0, 0x23 / 255.0, 0x26 / 255.0))
     static let cardBackground = adaptive(
         light: (0xFA / 255.0, 0xF9 / 255.0, 0xF6 / 255.0),
-        dark: (0x30 / 255.0, 0x34 / 255.0, 0x32 / 255.0))
+        dark: (0x2B / 255.0, 0x34 / 255.0, 0x35 / 255.0))
     static let surfaceHover = adaptive(
         light: (0xEE / 255.0, 0xED / 255.0, 0xE8 / 255.0),
-        dark: (0x38 / 255.0, 0x3D / 255.0, 0x3A / 255.0))
+        dark: (0x33 / 255.0, 0x3F / 255.0, 0x42 / 255.0))
     static let border = adaptive(
         light: (0xD1 / 255.0, 0xD2 / 255.0, 0xCD / 255.0),
-        dark: (0x50 / 255.0, 0x56 / 255.0, 0x52 / 255.0))
+        dark: (0x3A / 255.0, 0x45 / 255.0, 0x48 / 255.0))
     static let divider = adaptive(
         light: (0xDD / 255.0, 0xDD / 255.0, 0xD8 / 255.0),
-        dark: (0x45 / 255.0, 0x4A / 255.0, 0x47 / 255.0))
+        dark: (0x38 / 255.0, 0x43 / 255.0, 0x46 / 255.0))
     static let textPrimary = adaptive(
         light: (0x29 / 255.0, 0x2D / 255.0, 0x2B / 255.0),
-        dark: (0xF0 / 255.0, 0xEE / 255.0, 0xE9 / 255.0))
+        dark: (0xF0 / 255.0, 0xF3 / 255.0, 0xF4 / 255.0))
     static let textSecondary = adaptive(
         light: (0x5F / 255.0, 0x64 / 255.0, 0x61 / 255.0),
-        dark: (0xB8 / 255.0, 0xB6 / 255.0, 0xB0 / 255.0))
+        dark: (0xBC / 255.0, 0xC6 / 255.0, 0xC9 / 255.0))
     static let textMuted = adaptive(
         light: (0x7C / 255.0, 0x81 / 255.0, 0x7E / 255.0),
-        dark: (0x91 / 255.0, 0x93 / 255.0, 0x8E / 255.0))
+        dark: (0x94 / 255.0, 0xA3 / 255.0, 0xA8 / 255.0))
     static let textDisabled = adaptive(
         light: (0xA1 / 255.0, 0xA3 / 255.0, 0x9F / 255.0),
-        dark: (0x6F / 255.0, 0x72 / 255.0, 0x6E / 255.0))
+        dark: (0x71 / 255.0, 0x80 / 255.0, 0x86 / 255.0))
     static let primary = adaptive(
         light: (0x58 / 255.0, 0x7D / 255.0, 0x8D / 255.0),
-        dark: (0x83 / 255.0, 0xA6 / 255.0, 0xB5 / 255.0))
+        dark: (0x8E / 255.0, 0xC4 / 255.0, 0xE2 / 255.0))
     static let primaryHover = adaptive(
         light: (0x48 / 255.0, 0x6C / 255.0, 0x7C / 255.0),
-        dark: (0x96 / 255.0, 0xB6 / 255.0, 0xC3 / 255.0))
+        dark: (0xA6 / 255.0, 0xD8 / 255.0, 0xF1 / 255.0))
     static let primaryActive = adaptive(
         light: (0x3E / 255.0, 0x60 / 255.0, 0x6E / 255.0),
-        dark: (0x71 / 255.0, 0x93 / 255.0, 0xA2 / 255.0))
+        dark: (0x72 / 255.0, 0xAB / 255.0, 0xCB / 255.0))
     static let primaryMuted = adaptive(
         light: (0xDD / 255.0, 0xE7 / 255.0, 0xEA / 255.0),
-        dark: (0x34 / 255.0, 0x4A / 255.0, 0x52 / 255.0))
+        dark: (0x28 / 255.0, 0x49 / 255.0, 0x59 / 255.0))
+    static let sidebarSelectedText = adaptive(
+        light: (0x48 / 255.0, 0x6C / 255.0, 0x7C / 255.0),
+        dark: (0xF0 / 255.0, 0xF3 / 255.0, 0xF4 / 255.0))
     static let positive = adaptive(
         light: (0x52 / 255.0, 0x7A / 255.0, 0x60 / 255.0),
-        dark: (0x88 / 255.0, 0xB4 / 255.0, 0x9A / 255.0))
+        dark: (0x65 / 255.0, 0xCD / 255.0, 0xA4 / 255.0))
     static let positiveMuted = adaptive(
         light: (0x6E / 255.0, 0x90 / 255.0, 0x77 / 255.0),
-        dark: (0x70 / 255.0, 0x9A / 255.0, 0x80 / 255.0))
+        dark: (0x55 / 255.0, 0xAD / 255.0, 0x8D / 255.0))
     static let negative = adaptive(
         light: (0x9B / 255.0, 0x5E / 255.0, 0x59 / 255.0),
-        dark: (0xC1 / 255.0, 0x84 / 255.0, 0x7F / 255.0))
+        dark: (0xFF / 255.0, 0x71 / 255.0, 0x68 / 255.0))
     static let negativeMuted = adaptive(
         light: (0xAD / 255.0, 0x77 / 255.0, 0x72 / 255.0),
-        dark: (0xA3 / 255.0, 0x6F / 255.0, 0x6B / 255.0))
+        dark: (0xDC / 255.0, 0x74 / 255.0, 0x6D / 255.0))
     static let warning = adaptive(
         light: (0x8B / 255.0, 0x6D / 255.0, 0x38 / 255.0),
-        dark: (0xC9 / 255.0, 0xAA / 255.0, 0x72 / 255.0))
+        dark: (0xEF / 255.0, 0xB6 / 255.0, 0x59 / 255.0))
     static let info = primary
     static let logoContainerBackground = adaptive(
         light: (0xEE / 255.0, 0xED / 255.0, 0xE8 / 255.0),
-        dark: (0x37 / 255.0, 0x3B / 255.0, 0x39 / 255.0))
+        dark: (0x30 / 255.0, 0x3B / 255.0, 0x3E / 255.0))
     static let logoContainerHover = adaptive(
         light: (0xE5 / 255.0, 0xE4 / 255.0, 0xDF / 255.0),
-        dark: (0x3E / 255.0, 0x43 / 255.0, 0x40 / 255.0))
+        dark: (0x3A / 255.0, 0x49 / 255.0, 0x4D / 255.0))
     static let logoContainerBorder = adaptive(
         light: (0xD1 / 255.0, 0xD2 / 255.0, 0xCD / 255.0),
-        dark: (0x50 / 255.0, 0x55 / 255.0, 0x52 / 255.0))
+        dark: (0x41 / 255.0, 0x4E / 255.0, 0x52 / 255.0))
     static let logoFallbackBackground = adaptive(
         light: (0xDD / 255.0, 0xE7 / 255.0, 0xEA / 255.0),
-        dark: (0x32 / 255.0, 0x46 / 255.0, 0x4D / 255.0))
+        dark: (0x2C / 255.0, 0x52 / 255.0, 0x66 / 255.0))
     static let logoFallbackBorder = adaptive(
         light: (0xC4 / 255.0, 0xD3 / 255.0, 0xD8 / 255.0),
-        dark: (0x49 / 255.0, 0x61 / 255.0, 0x6A / 255.0))
+        dark: (0x42 / 255.0, 0x6A / 255.0, 0x80 / 255.0))
     static let logoFallbackForeground = adaptive(
         light: (0x58 / 255.0, 0x7D / 255.0, 0x8D / 255.0),
-        dark: (0x96 / 255.0, 0xB6 / 255.0, 0xC3 / 255.0))
+        dark: (0xC1 / 255.0, 0xE7 / 255.0, 0xFB / 255.0))
 
     static let allocationPalette = [
         adaptive(
             light: (0x6F / 255.0, 0x92 / 255.0, 0x9F / 255.0),
-            dark: (0x8B / 255.0, 0xA9 / 255.0, 0xB5 / 255.0)),
+            dark: (0x93 / 255.0, 0xBF / 255.0, 0xDB / 255.0)),
         adaptive(
             light: (0x55 / 255.0, 0x76 / 255.0, 0x83 / 255.0),
-            dark: (0x6F / 255.0, 0x8D / 255.0, 0x98 / 255.0)),
+            dark: (0x42 / 255.0, 0x77 / 255.0, 0x95 / 255.0)),
         adaptive(
             light: (0x66 / 255.0, 0x87 / 255.0, 0x7E / 255.0),
-            dark: (0x78 / 255.0, 0x96 / 255.0, 0x8E / 255.0)),
+            dark: (0x71 / 255.0, 0xC6 / 255.0, 0xB1 / 255.0)),
         adaptive(
             light: (0x50 / 255.0, 0x6F / 255.0, 0x69 / 255.0),
-            dark: (0x65 / 255.0, 0x7D / 255.0, 0x78 / 255.0)),
+            dark: (0xAF / 255.0, 0xAC / 255.0, 0x84 / 255.0)),
         adaptive(
             light: (0xB5 / 255.0, 0x8D / 255.0, 0x49 / 255.0),
-            dark: (0xD0 / 255.0, 0xAC / 255.0, 0x6C)),
+            dark: (0xEF / 255.0, 0xB3 / 255.0, 0x59 / 255.0)),
     ]
 }
 
@@ -1248,17 +1260,20 @@ enum L10n {
         "Overview": "總覽", "Income Statement": "損益表", "Portfolio": "投資組合", "Dividends": "股利",
         "Recurring Investment": "定期定額", "Recurring Rules": "定期定額規則",
         "Click to view investments": "點擊查看投資紀錄", "Foreign Currency": "外幣", "Stock": "股票",
+        "Exchange History": "換匯紀錄", "Live exchange rates": "即時匯率",
+        "Add rate card": "新增匯率卡片", "Remove rate card": "移除匯率卡片",
+        "No exchange transactions recorded.": "目前沒有換匯紀錄。",
         "Total NTD Equivalent": "新台幣等價總額", "Currencies Held": "持有幣別", "Rates Updated": "匯率更新",
         "Latest Rate": "最新匯率",
         "live exchange rates": "即時匯率", "ExchangeRate-API": "ExchangeRate-API",
         "converted from foreign-currency balances": "由外幣餘額換算",
-        "BALANCE": "餘額", "RATE": "匯率", "AVERAGE RATE": "平均匯率", "NTD VALUE": "新台幣等價",
+        "BALANCE": "餘額", "RATE": "匯率", "NTD VALUE": "新台幣等價",
         "CURRENCY": "幣別", "SECURITY": "標的", "DATE": "日期", "AMOUNT": "金額", "TRANSACTIONS": "交易紀錄",
         "PURPOSE": "用途", "FOREIGN": "原幣", "NTD": "新台幣", "SHARES": "股數",
         "Add foreign-currency transaction": "新增外幣交易", "Transaction type": "交易類型", "Exchange": "換匯",
         "Exchange direction": "換匯方向", "Buy foreign currency": "買入外幣",
         "Sell foreign currency back to NTD": "賣出外幣換回新台幣", "Other purpose": "其他用途",
-        "Original currency": "原幣別", "NTD account": "台幣帳戶", "Average cost rate": "平均成本匯率", "Foreign amount": "原幣金額",
+        "Original currency": "原幣別", "NTD account": "台幣帳戶", "Foreign amount": "原幣金額",
         "Foreign amount (+ income / - expense)": "原幣金額（收入＋／支出－）", "NTD amount": "新台幣金額",
         "Rate (NTD per unit)": "匯率（每單位新台幣）", "NTD amount (exchange only)": "新台幣金額（僅換匯）",
         "Rate (NTD per unit, exchange only)": "匯率（每單位新台幣，僅換匯）", "Purpose": "用途", "Date": "日期",
@@ -1358,9 +1373,6 @@ enum L10n {
         "Enter adjustment amount": "輸入調整金額", "Amount (NTD)": "金額（新台幣）",
         "Category": "分類", "Asset group": "資產分類", "Subcategory": "子分類", "Currency": "幣別",
         "Original amount": "原幣金額", "Initial NTD cost": "初始新台幣成本",
-        "Current balance cost basis (NTD)": "目前餘額成本基礎（新台幣）", "Average exchange rate": "平均匯率",
-        "Only exchange or opening-fund cost is included. Dividends and investment gains are recorded separately.":
-            "只有換匯或初始入金成本會計入；股息與投資收益會獨立記錄。",
         "Cancel": "取消", "Save": "儲存", "Add Liability": "新增負債", "Edit Liability": "編輯負債",
         "Liability name": "負債名稱", "Enter liability name": "輸入負債名稱",
         "Enter current balance": "輸入目前餘額", "Enter interest rate (%)": "輸入利率（％）",
@@ -1375,10 +1387,6 @@ enum L10n {
             "在記錄換匯交易前，持股成本與損益會維持原幣別。",
         "Add Foreign Currency": "新增外幣", "Currency code (e.g. EUR)": "幣別代碼（例如 EUR）",
         "Current balance": "目前餘額",
-        "Average cost rate of current balance (NTD per unit)": "目前餘額平均成本匯率（每單位新台幣）",
-        "Enter the weighted-average cost rate of the remaining balance, not the total exchanged amount. For example, USD 497.30 at NTD 31.5220 creates an NTD cost basis of about NTD 15,675.89.":
-            "請輸入剩餘餘額的加權平均成本匯率，而不是換匯總額的匯率。例如 USD 497.30、匯率 NTD 31.5220，台幣成本約為 NTD 15,675.89。",
-        "Enter a valid currency code, balance, and average rate.": "請輸入有效的幣別代碼、餘額與平均匯率。",
         "Add Dividend": "新增股利", "Edit Dividend": "編輯股利", "Security": "標的",
         "Select a holding": "選擇持股", "Payment date": "入帳日期", "Receiving account": "收款帳戶",
         "Dividends are recorded separately and are not included in exchange-rate cost calculations.":
@@ -1536,6 +1544,7 @@ struct SidebarView: View {
                 }
 
                 page("Foreign Currency", systemImage: "globe.americas.fill")
+                page("Exchange", systemImage: "arrow.left.arrow.right")
                 page("Income Statement", systemImage: "chart.line.uptrend.xyaxis")
             }
 
@@ -1581,7 +1590,7 @@ struct SidebarView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .font(selectedPage == title ? .headline.weight(.semibold) : .body)
         .foregroundStyle(
-            selectedPage == title ? FinTrackTheme.primaryHover : FinTrackTheme.textPrimary
+            selectedPage == title ? FinTrackTheme.sidebarSelectedText : FinTrackTheme.textPrimary
         )
         .padding(.leading, isChild ? 22 : 0)
         .padding(.vertical, 6)
@@ -1608,7 +1617,7 @@ struct SidebarView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .font(selectedPage == title ? .headline.weight(.semibold) : .body)
         .foregroundStyle(
-            selectedPage == title ? FinTrackTheme.primaryHover : FinTrackTheme.textPrimary
+            selectedPage == title ? FinTrackTheme.sidebarSelectedText : FinTrackTheme.textPrimary
         )
         .padding(.vertical, 6)
         .padding(.horizontal, 8)
@@ -1680,6 +1689,8 @@ struct DashboardContentView: View {
                 RecurringInvestmentView(selectedPage: $selectedPage)
             } else if pageTitle == "Foreign Currency" {
                 ForeignCurrencyView()
+            } else if pageTitle == "Exchange" {
+                ExchangeView()
             } else if let recurring = appModel.recurringRecords.first(where: {
                 $0.securityName == pageTitle
             }) {
@@ -1776,25 +1787,11 @@ struct ForeignCurrencyView: View {
             let amount = assets.reduce(0) { $0 + $1.value }
             let rate = appModel.foreignExchangeRates[currency]
             let ntdValue = rate.map { amount * $0 } ?? assets.reduce(0) { $0 + $1.ntdValue }
-            let purchaseTransactions = appModel.foreignCurrencyTransactions.filter {
-                $0.currency == currency && $0.foreignAmount > 0 && $0.ntdAmount != nil
-            }
-            let purchasedForeignAmount = purchaseTransactions.reduce(0) {
-                $0 + $1.foreignAmount
-            }
-            let purchasedNTDAmount = purchaseTransactions.reduce(0) {
-                $0 + ($1.ntdAmount ?? 0)
-            }
-            let assetAverageRate = assets.reduce(0) { $0 + $1.ntdValue }
-                / max(amount, 0.0000001)
             return ForeignCurrencySummary(
                 currency: currency,
                 amount: amount,
                 ntdValue: ntdValue,
                 rate: rate ?? (amount > 0 ? ntdValue / amount : nil),
-                averageRate: purchasedForeignAmount > 0
-                    ? purchasedNTDAmount / purchasedForeignAmount
-                    : (amount > 0 && assetAverageRate > 0 ? assetAverageRate : nil),
                 assetIDs: assets.map(\.id)
             )
         }
@@ -1861,11 +1858,9 @@ struct ForeignCurrencyView: View {
                             .buttonStyle(.plain)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             Text(L10n.text("RATE", language: appLanguage)).frame(
-                                width: 130, alignment: .trailing)
-                            Text(L10n.text("AVERAGE RATE", language: appLanguage)).frame(
-                                width: 150, alignment: .trailing)
+                                maxWidth: .infinity, alignment: .center)
                             Text(L10n.text("BALANCE", language: appLanguage)).frame(
-                                width: 150, alignment: .trailing)
+                                maxWidth: .infinity, alignment: .center)
                             Button(action: { toggleSort(.ntdValue) }) {
                                 HStack(spacing: 6) {
                                     sortIndicator(for: .ntdValue)
@@ -1874,7 +1869,7 @@ struct ForeignCurrencyView: View {
                                 .frame(maxWidth: .infinity, alignment: .trailing)
                             }
                             .buttonStyle(.plain)
-                            .frame(width: 170, alignment: .trailing)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
                         }
                         .font(.caption.weight(.bold))
                         .foregroundStyle(FinTrackTheme.textSecondary)
@@ -1899,17 +1894,12 @@ struct ForeignCurrencyView: View {
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     Text(summary.rate.map { String(format: "NTD %.4f", $0) } ?? "—")
-                                        .frame(width: 130, alignment: .trailing)
-                                    Text(
-                                        summary.averageRate.map { String(format: "NTD %.4f", $0) }
-                                            ?? "—"
-                                    )
-                                    .frame(width: 150, alignment: .trailing)
+                                        .frame(maxWidth: .infinity, alignment: .center)
                                     Text(money(summary.amount, currency: summary.currency))
-                                        .frame(width: 150, alignment: .trailing)
+                                        .frame(maxWidth: .infinity, alignment: .center)
                                     Text(ntd(summary.ntdValue))
                                         .font(.headline)
-                                        .frame(width: 170, alignment: .trailing)
+                                        .frame(maxWidth: .infinity, alignment: .trailing)
                                 }
                                 .padding(.horizontal, 40)
                                 .padding(.vertical, 8)
@@ -2288,7 +2278,6 @@ private struct AddForeignCurrencySheet: View {
     @AppStorage("appLanguage") private var appLanguage = AppLanguage.english.rawValue
     @State private var currency = ""
     @State private var balance = ""
-    @State private var averageRate = ""
     @State private var errorMessage: String?
 
     private struct CurrencyOption: Identifiable {
@@ -2299,7 +2288,9 @@ private struct AddForeignCurrencySheet: View {
         var id: String { code }
     }
 
-    private let currencyOptions: [CurrencyOption] = [
+    static var supportedCurrencyCodes: [String] { currencyOptions.map(\.code) }
+
+    private static let currencyOptions: [CurrencyOption] = [
         CurrencyOption(code: "USD", englishName: "US Dollar", chineseName: "美元"),
         CurrencyOption(code: "JPY", englishName: "Japanese Yen", chineseName: "日圓"),
         CurrencyOption(code: "EUR", englishName: "Euro", chineseName: "歐元"),
@@ -2317,7 +2308,7 @@ private struct AddForeignCurrencySheet: View {
     private var matchingCurrencies: [CurrencyOption] {
         let query = currency.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !query.isEmpty else { return [] }
-        return currencyOptions.filter {
+        return Self.currencyOptions.filter {
             $0.code.lowercased().contains(query) || $0.englishName.lowercased().contains(query)
                 || $0.chineseName.contains(query)
         }
@@ -2358,19 +2349,6 @@ private struct AddForeignCurrencySheet: View {
             }
             TextField(L10n.text("Current balance", language: appLanguage), text: $balance)
                 .textFieldStyle(.roundedBorder)
-            TextField(
-                L10n.text(
-                    "Average cost rate of current balance (NTD per unit)", language: appLanguage),
-                text: $averageRate
-            )
-            .textFieldStyle(.roundedBorder)
-            Text(
-                L10n.text(
-                    "Enter the weighted-average cost rate of the remaining balance, not the total exchanged amount. For example, USD 497.30 at NTD 31.5220 creates an NTD cost basis of about NTD 15,675.89.",
-                    language: appLanguage)
-            )
-            .font(.caption)
-            .foregroundStyle(FinTrackTheme.textSecondary)
 
             HStack {
                 Spacer()
@@ -2392,10 +2370,9 @@ private struct AddForeignCurrencySheet: View {
         let code = currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         guard code.count >= 3 && code.count <= 5,
             code != "NTD",
-            let balanceValue = Double(balance), balanceValue >= 0,
-            let rateValue = Double(averageRate), rateValue > 0
+            let balanceValue = Double(balance), balanceValue >= 0
         else {
-            errorMessage = "Enter a valid currency code, balance, and average rate."
+            errorMessage = "Enter a valid currency code and balance."
             return
         }
 
@@ -2406,7 +2383,7 @@ private struct AddForeignCurrencySheet: View {
                 category: "Foreign Currency",
                 currency: code,
                 value: balanceValue,
-                ntdValue: balanceValue * rateValue
+                ntdValue: balanceValue * (appModel.foreignExchangeRates[code] ?? 0)
             )
             dismiss()
         } catch {
@@ -2420,10 +2397,196 @@ private struct ForeignCurrencySummary: Identifiable {
     let amount: Double
     let ntdValue: Double
     let rate: Double?
-    let averageRate: Double?
     let assetIDs: [Int64]
 
     var id: String { currency }
+}
+
+struct ExchangeView: View {
+    @EnvironmentObject private var appModel: AppModel
+    @AppStorage("appLanguage") private var appLanguage = AppLanguage.english.rawValue
+    @State private var showingAddTransaction = false
+    @State private var pendingDelete: DatabaseManager.ForeignCurrencyTransactionRecord?
+    @AppStorage("exchange.rateCardCurrencies") private var savedCurrencies = "-"
+
+    private var exchangeTransactions: [DatabaseManager.ForeignCurrencyTransactionRecord] {
+        appModel.foreignCurrencyTransactions.filter { $0.ntdAmount != nil && $0.rate != nil }
+    }
+
+    private var visibleCurrencies: [String] {
+        if savedCurrencies == "-" {
+            return Set(exchangeTransactions.map(\.currency)).sorted()
+        }
+        return savedCurrencies.split(separator: ",").map(String.init)
+    }
+
+    private var availableCurrencies: [String] {
+        let known = AddForeignCurrencySheet.supportedCurrencyCodes
+            + appModel.assets.map(\.currency) + exchangeTransactions.map(\.currency)
+        return Set(known).subtracting(visibleCurrencies).subtracting(["NTD"]).sorted()
+    }
+
+    private func saveCurrencies(_ currencies: [String]) {
+        savedCurrencies = currencies.sorted().joined(separator: ",")
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    Text(L10n.text("Live exchange rates", language: appLanguage))
+                        .font(.headline)
+                    Spacer()
+                    Menu {
+                        ForEach(availableCurrencies, id: \.self) { currency in
+                            Button(currency) { saveCurrencies(visibleCurrencies + [currency]) }
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.title3.weight(.semibold))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .accessibilityLabel(L10n.text("Add rate card", language: appLanguage))
+                    .help(L10n.text("Add rate card", language: appLanguage))
+                    .disabled(availableCurrencies.isEmpty)
+                }
+
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 220), spacing: 16)], spacing: 16
+                ) {
+                    ForEach(visibleCurrencies, id: \.self) { currency in
+                        exchangeRateCard(currency: currency)
+                    }
+                }
+
+                Rectangle()
+                    .fill(FinTrackTheme.divider)
+                    .frame(height: 1)
+                    .padding(.vertical, 4)
+
+                exchangeTable
+            }
+            .padding(24)
+        }
+        .sheet(isPresented: $showingAddTransaction) {
+            ForeignCurrencyTransactionSheet()
+        }
+        .alert(item: $pendingDelete) { transaction in
+            Alert(
+                title: Text(L10n.text("Delete transaction?", language: appLanguage)),
+                message: Text(
+                    L10n.text(
+                        "This will also reverse its effect on the foreign-currency balance.",
+                        language: appLanguage)),
+                primaryButton: .destructive(Text(L10n.text("Delete", language: appLanguage))) {
+                    appModel.deleteForeignCurrencyTransaction(id: transaction.id)
+                },
+                secondaryButton: .cancel()
+            )
+        }
+    }
+
+    private func exchangeRateCard(currency: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                CurrencyBadge(code: currency)
+                Text(currency).font(.title3.weight(.semibold))
+                Spacer()
+            }
+            Text(appModel.foreignExchangeRates[currency].map { String(format: "NTD %.4f", $0) } ?? "—")
+                .font(.title2.weight(.semibold))
+                .monospacedDigit()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(18)
+        .background(FinTrackTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(FinTrackTheme.border))
+        .contextMenu {
+            Button(L10n.text("Remove rate card", language: appLanguage)) {
+                saveCurrencies(visibleCurrencies.filter { $0 != currency })
+            }
+        }
+        .task(id: currency) {
+            while !Task.isCancelled {
+                await appModel.refreshForeignExchangeRates(for: [currency])
+                do { try await Task.sleep(for: .seconds(300)) } catch { break }
+            }
+        }
+    }
+
+    private var exchangeTable: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(L10n.text("Exchange History", language: appLanguage))
+                    .font(.title3.weight(.semibold))
+                Spacer()
+                Button(action: { showingAddTransaction = true }) {
+                    Image(systemName: "plus")
+                }
+                .buttonStyle(.plain)
+                .font(.title3.weight(.semibold))
+            }
+            .padding(.horizontal, 40)
+            .padding(.top, 18)
+            .padding(.bottom, 14)
+
+            LazyVGrid(columns: exchangeColumns, alignment: .leading, spacing: 0) {
+                Text(L10n.text("PURPOSE", language: appLanguage))
+                Text(L10n.text("CURRENCY", language: appLanguage))
+                Text(L10n.text("FOREIGN", language: appLanguage))
+                Text(L10n.text("NTD", language: appLanguage))
+                Text(L10n.text("RATE", language: appLanguage))
+                Text(L10n.text("DATE", language: appLanguage))
+            }
+            .font(.caption.weight(.bold))
+            .foregroundStyle(FinTrackTheme.textSecondary)
+            .padding(.horizontal, 40)
+            .padding(.bottom, 10)
+
+            if exchangeTransactions.isEmpty {
+                Text(L10n.text("No exchange transactions recorded.", language: appLanguage))
+                    .foregroundStyle(FinTrackTheme.textSecondary)
+                    .frame(maxWidth: .infinity, minHeight: 140)
+            } else {
+                ForEach(exchangeTransactions) { transaction in
+                    LazyVGrid(columns: exchangeColumns, alignment: .leading, spacing: 0) {
+                        Text(transaction.purpose).lineLimit(1)
+                        Text(transaction.currency)
+                        Text(money(transaction.foreignAmount, currency: transaction.currency))
+                            .foregroundStyle(
+                                transaction.foreignAmount < 0
+                                    ? FinTrackTheme.negative : FinTrackTheme.textPrimary)
+                        Text(transaction.ntdAmount.map { plainNTD($0) } ?? "—")
+                        Text(transaction.rate.map { String(format: "%.4f", $0) } ?? "—")
+                        Text(transaction.tradeDate)
+                    }
+                    .padding(.horizontal, 40)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                    .contextMenu {
+                        Button(L10n.text("Delete", language: appLanguage), role: .destructive) {
+                            pendingDelete = transaction
+                        }
+                    }
+                }
+            }
+        }
+        .background(FinTrackTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(FinTrackTheme.border))
+    }
+
+    private var exchangeColumns: [GridItem] {
+        [
+            GridItem(.flexible(minimum: 140), alignment: .leading),
+            GridItem(.fixed(70), alignment: .leading),
+            GridItem(.flexible(minimum: 110), alignment: .trailing),
+            GridItem(.flexible(minimum: 90), alignment: .trailing),
+            GridItem(.fixed(90), alignment: .trailing),
+            GridItem(.fixed(100), alignment: .trailing),
+        ]
+    }
 }
 
 struct OverviewView: View {
@@ -2750,7 +2913,6 @@ struct AddAssetSheet: View {
     @State private var assetGroup = "liquid_asset"
     @State private var currency = "NTD"
     @State private var amount = ""
-    @State private var ntdCost = ""
     @State private var errorMessage: String?
     @AppStorage("appLanguage") private var appLanguage = AppLanguage.english.rawValue
 
@@ -2762,15 +2924,6 @@ struct AddAssetSheet: View {
     ]
     private var currencies: [String] {
         Array(Set(["NTD", "USD", "JPY", currency])).sorted()
-    }
-
-    private var exchangeRate: String? {
-        guard currency != "NTD",
-            let foreignAmount = Double(amount),
-            let cost = Double(ntdCost),
-            foreignAmount > 0
-        else { return nil }
-        return String(format: "%.4f", cost / foreignAmount)
     }
 
     var body: some View {
@@ -2802,28 +2955,6 @@ struct AddAssetSheet: View {
             )
             .textFieldStyle(.roundedBorder)
 
-            if currency != "NTD" {
-                TextField(
-                    L10n.text("Current balance cost basis (NTD)", language: appLanguage),
-                    text: $ntdCost
-                )
-                .textFieldStyle(.roundedBorder)
-                HStack {
-                    Text(L10n.text("Average exchange rate", language: appLanguage))
-                    Spacer()
-                    Text(exchangeRate.map { "NTD \($0)" } ?? "—")
-                        .foregroundStyle(FinTrackTheme.textSecondary)
-                }
-                .font(.callout)
-                Text(
-                    L10n.text(
-                        "Only exchange or opening-fund cost is included. Dividends and investment gains are recorded separately.",
-                        language: appLanguage)
-                )
-                .font(.caption)
-                .foregroundStyle(FinTrackTheme.textSecondary)
-            }
-
             HStack {
                 Spacer()
                 Button(L10n.text("Cancel", language: appLanguage)) { dismiss() }
@@ -2851,21 +2982,9 @@ struct AddAssetSheet: View {
             return
         }
 
-        let ntdValue: Double
-        if currency == "NTD" {
-            ntdValue = originalValue
-        } else if originalValue == 0
-            && ntdCost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        {
-            // Empty category assets can be created with zero value.
-            ntdValue = 0
-        } else {
-            guard let initialCost = Double(ntdCost), initialCost >= 0 else {
-                errorMessage = "Enter the initial NTD cost for a foreign-currency asset."
-                return
-            }
-            ntdValue = initialCost
-        }
+        let ntdValue = currency == "NTD"
+            ? originalValue
+            : originalValue * (appModel.foreignExchangeRates[currency] ?? 0)
 
         do {
             try appModel.createAsset(
@@ -2992,7 +3111,6 @@ struct EditAssetSheet: View {
     @State private var name: String
     @State private var currency: String
     @State private var amount: String
-    @State private var averageRate: String
     @State private var adjustmentType = "increase"
     @State private var adjustmentAmount = ""
     @State private var errorMessage: String?
@@ -3006,11 +3124,6 @@ struct EditAssetSheet: View {
         _name = State(initialValue: asset.name)
         _currency = State(initialValue: asset.currency)
         _amount = State(initialValue: String(asset.value))
-        _averageRate = State(
-            initialValue: asset.currency == "NTD" || asset.value <= 0
-                ? ""
-                : String(format: "%.4f", asset.ntdValue / asset.value)
-        )
     }
 
     var body: some View {
@@ -3027,15 +3140,6 @@ struct EditAssetSheet: View {
             LabeledContent(L10n.text("Amount", language: appLanguage)) {
                 TextField(L10n.text("Enter current amount", language: appLanguage), text: $amount)
                     .textFieldStyle(.roundedBorder)
-            }
-            if currency != "NTD" {
-                LabeledContent(L10n.text("Average cost rate", language: appLanguage)) {
-                    TextField(
-                        L10n.text("Rate (NTD per unit)", language: appLanguage),
-                        text: $averageRate
-                    )
-                    .textFieldStyle(.roundedBorder)
-                }
             }
             if asset.assetGroup != "liquid_investment" {
                 Text(L10n.text("Balance adjustment", language: appLanguage))
@@ -3087,16 +3191,7 @@ struct EditAssetSheet: View {
             errorMessage = "The balance cannot be less than zero."
             return
         }
-        let ntdValue: Double
-        if currency == "NTD" {
-            ntdValue = adjustedValue
-        } else {
-            guard let parsedAverageRate = Double(averageRate), parsedAverageRate >= 0 else {
-                errorMessage = "Enter a valid average cost rate for a foreign-currency asset."
-                return
-            }
-            ntdValue = adjustedValue * parsedAverageRate
-        }
+        let ntdValue = currency == "NTD" ? adjustedValue : asset.ntdValue
         do {
             try appModel.updateAsset(
                 id: asset.id,
@@ -4221,7 +4316,6 @@ struct AddDividendSheet: View {
 
 struct AllocationCard: View {
     let records: [DatabaseManager.AllocationRecord]
-    @Environment(\.colorScheme) private var colorScheme
     @AppStorage("appLanguage") private var appLanguage = AppLanguage.english.rawValue
     @State private var hoveredIndex: Int?
 
@@ -4365,24 +4459,7 @@ struct AllocationCard: View {
     }
 
     private func allocationColor(_ index: Int) -> Color {
-        let palette: [Color]
-        if colorScheme == .light {
-            palette = [
-                Color(red: 0x6F / 255.0, green: 0x92 / 255.0, blue: 0x9F / 255.0),
-                Color(red: 0x55 / 255.0, green: 0x76 / 255.0, blue: 0x83 / 255.0),
-                Color(red: 0x66 / 255.0, green: 0x87 / 255.0, blue: 0x7E / 255.0),
-                Color(red: 0x50 / 255.0, green: 0x6F / 255.0, blue: 0x69 / 255.0),
-                Color(red: 0xB5 / 255.0, green: 0x8D / 255.0, blue: 0x49 / 255.0),
-            ]
-        } else {
-            palette = [
-                Color(red: 0x8B / 255.0, green: 0xA9 / 255.0, blue: 0xB5 / 255.0),
-                Color(red: 0x6F / 255.0, green: 0x8D / 255.0, blue: 0x98 / 255.0),
-                Color(red: 0x78 / 255.0, green: 0x96 / 255.0, blue: 0x8E / 255.0),
-                Color(red: 0x65 / 255.0, green: 0x7D / 255.0, blue: 0x78 / 255.0),
-                Color(red: 0xD0 / 255.0, green: 0xAC / 255.0, blue: 0x6C / 255.0),
-            ]
-        }
+        let palette = FinTrackTheme.allocationPalette
         return palette[index % palette.count]
     }
 }
@@ -5887,6 +5964,7 @@ struct HelpView: View {
                     case "Dividends": dividendsHelp
                     case "Recurring Investment": recurringHelp
                     case "Foreign Currency": foreignCurrencyHelp
+                    case "Exchange": exchangeHelp
                     case "Income Statement": incomeStatementHelp
                     case "Settings": settingsHelp
                     default: recurringHoldingHelp
@@ -6141,6 +6219,26 @@ struct HelpView: View {
                 description: helpText(
                     "Click + beside Transactions. A negative foreign amount represents money leaving the account. Balances and rates refresh when market data is updated.",
                     "按下交易紀錄旁的＋；原幣金額為負數代表資金離開帳戶。市場資料更新時，餘額與匯率也會刷新。"))
+        }
+    }
+
+    private var exchangeHelp: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HelpIntroCard(
+                title: helpText("Exchange", "換匯"),
+                description: helpText(
+                    "Check the latest market rates against NTD and review your currency conversions.",
+                    "查看外幣兌新台幣的最新市場匯率，以及你的換匯紀錄。"))
+            HelpActionRow(
+                symbol: "plus", title: helpText("Add a rate card", "新增匯率卡片"),
+                description: helpText(
+                    "Click + above the cards and choose a currency. Right-click a card to remove it. If the market rate is unavailable, the card uses the last saved market rate when available.",
+                    "按下卡片區的＋並選擇幣別。對卡片按右鍵可移除。無法取得最新市場匯率時，若有上次儲存的市場匯率，卡片會顯示該匯率。"))
+            HelpActionRow(
+                symbol: "plus", title: helpText("Record a conversion", "記錄換匯"),
+                description: helpText(
+                    "Click + beside Exchange History and choose the direction. The table shows the actual rate for each conversion. Conversions added here or in Foreign Currency appear in both pages.",
+                    "按下換匯紀錄旁的＋並選擇換匯方向。列表顯示每筆換匯的實際成交匯率。在這裡或外幣頁面新增換匯，兩個頁面都會顯示。"))
         }
     }
 
