@@ -225,8 +225,7 @@ final class DatabaseManager {
     ) throws {
         try execute("BEGIN TRANSACTION;")
         do {
-            try adjustForeignCurrencyBalance(
-                currency: currency, foreignAmount: foreignAmount, ntdAmount: ntdAmount, rate: rate)
+            try adjustForeignCurrencyBalance(currency: currency, foreignAmount: foreignAmount)
             if let ntdAssetID, let ntdAmount {
                 let adjustment = foreignAmount >= 0 ? -ntdAmount : ntdAmount
                 try adjustNTDAccount(id: ntdAssetID, amount: adjustment)
@@ -247,9 +246,7 @@ final class DatabaseManager {
         try execute("BEGIN TRANSACTION;")
         do {
             try adjustForeignCurrencyBalance(
-                currency: transaction.currency, foreignAmount: -transaction.foreignAmount,
-                ntdAmount: transaction.ntdAmount.map { -$0 }, rate: transaction.rate,
-                reversing: true)
+                currency: transaction.currency, foreignAmount: -transaction.foreignAmount)
             if let ntdAssetID = transaction.ntdAssetID, let ntdAmount = transaction.ntdAmount {
                 let adjustment = transaction.foreignAmount >= 0 ? ntdAmount : -ntdAmount
                 try adjustNTDAccount(id: ntdAssetID, amount: adjustment)
@@ -347,10 +344,7 @@ final class DatabaseManager {
 
     private func adjustForeignCurrencyBalance(
         currency: String,
-        foreignAmount: Double,
-        ntdAmount: Double?,
-        rate: Double?,
-        reversing: Bool = false
+        foreignAmount: Double
     ) throws {
         let sql =
             "SELECT id, value, ntd_value FROM assets WHERE is_active = 1 AND currency = ? AND category = 'Foreign Currency' ORDER BY id LIMIT 1;"
@@ -386,25 +380,13 @@ final class DatabaseManager {
             throw DatabaseError.queryFailed(
                 "The transaction exceeds the current \(currency) balance.")
         }
-        let averageRate = currentValue > 0 ? currentNTDValue / currentValue : (rate ?? 0)
-        // A normal sale removes cost at the current average rate. When that
-        // sale is deleted, the same cost must be restored; the sale's NTD
-        // proceeds are not its cost basis and must never be used here.
-        let costChange: Double
-        if reversing {
-            costChange = foreignAmount >= 0
-                ? abs(foreignAmount) * averageRate
-                : -abs(foreignAmount) * averageRate
-        } else {
-            costChange = foreignAmount >= 0
-                ? (ntdAmount ?? 0)
-                : (-abs(foreignAmount) * averageRate)
-        }
         let updateSQL =
             "UPDATE assets SET value = ?, ntd_value = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?;"
         try executePrepared(updateSQL) { statement in
             sqlite3_bind_double(statement, 1, max(0, newValue))
-            sqlite3_bind_double(statement, 2, max(0, currentNTDValue + costChange))
+            // Foreign-currency balances are no longer a cost basis. Their NTD
+            // value is derived from the live exchange rate in the UI.
+            sqlite3_bind_double(statement, 2, currentNTDValue)
             sqlite3_bind_int64(statement, 3, assetID)
         }
     }

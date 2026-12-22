@@ -70,8 +70,9 @@ custom account name.
 
 ### Manage foreign currencies
 
-Track foreign-currency balances and transactions, including exchanges. Review
-current and average exchange rates and the NTD equivalent of each balance.
+Track foreign-currency balances, transactions, and their NTD equivalents. Open
+**Exchange** to add live rate cards and review each conversion at its recorded
+rate. Conversions entered on either page appear in both.
 
 ### Build a history of your net worth
 
@@ -127,6 +128,7 @@ manually.
   savings, with optional account links
 - **Foreign Currency** — Track foreign-currency balances, exchange rates, and
   transactions
+- **Exchange** — Follow selected currencies and review conversions to and from NTD
 - **Local Storage** — Store financial information locally using SQLite
 - **Preferences** — Choose English or Traditional Chinese, appearance, and
   portfolio performance colors
@@ -136,9 +138,9 @@ manually.
 ### Download step by step
 
 1. Open [GitHub Releases](https://github.com/chgwyellow/FinTrack/releases).
-2. Open the newest release, currently `v0.1.12`.
+2. Open the latest release.
 3. Scroll to **Assets** and expand it if necessary.
-4. Download **`FinTrack-0.1.12.zip`**.
+4. Download the **`FinTrack-<version>.zip`** asset.
 5. Open the downloaded ZIP from your Downloads folder.
 6. Move the extracted `FinTrack.app` to `/Applications`.
 7. Right-click the app and select **Open** on its first launch.
@@ -197,7 +199,7 @@ To package an app bundle and ZIP for Apple Silicon (the default ad-hoc
 signature is not an Apple Developer ID signature):
 
 ```bash
-bash scripts/package-app.sh 0.1.12
+bash scripts/package-app.sh 0.2.0
 ```
 
 The app bundle and ZIP are written under `releases/`. See
